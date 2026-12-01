@@ -50,6 +50,8 @@ export async function render(el, ctx, args, alive) {
       <h1 class="h1">План</h1>
     </header>
 
+    ${ctx.athleteId && api.saveChallenge ? html`<section class="card ch-card ch-admin" id="ch-card"></section>` : ''}
+
     ${ctx.athleteId && api.setEvent ? html`<section class="card event-set" id="ev-card"></section>` : ''}
 
     ${video ? videoCard(video) : ''}
@@ -138,6 +140,8 @@ export async function render(el, ctx, args, alive) {
 
   const evEl = el.querySelector('#ev-card');
   if (evEl) renderEvent(evEl, ctx, clock.today, alive);
+  const chEl = el.querySelector('#ch-card');
+  if (chEl) renderChallengeAdmin(chEl, ctx, catalog, alive);
 
   // Старт
   const savedNote = el.querySelector('#settings-saved');
@@ -523,4 +527,77 @@ function videoCard(v) {
       <p class="label">Как только бот увидит первое видео, здесь будет ✅.</p>
     </div>`}
   </section>`;
+}
+
+// Вызовы генерала: подарок с секретным приказом и дуэль. Ставятся на сегодня или любой день вперёд.
+const CH_STATE = {
+  offer: 'ждёт ответа', declined: 'отказался', missed: 'без ответа', wait: 'принял, ждём видео', check: 'видео пришло, приз начислен',
+  won: 'выполнено', draw: 'ничья', lost: 'не вышло',
+};
+async function renderChallengeAdmin(el, ctx, catalog, alive, kind = 'gift') {
+  const { api, clock } = ctx;
+  const list = await api.challengeList(ctx.athleteId, addDays(clock.today, -2));
+  if (!alive()) return;
+  const exName = (id) => catalog.find((e) => e.id === id)?.name ?? '?';
+  const opts = (sel) => catalog.map((e) => html`<option value="${e.id}" ${e.id === sel ? html`selected` : ''}>${e.name}</option>`);
+  const tab = (k, label) => html`<button type="button" class="pill ${k === kind ? 'pill-on' : ''}" data-ch-kind="${k}">${label}</button>`;
+  const burpee = catalog.find((e) => /бёрпи|берпи/i.test(e.name))?.id;
+  el.innerHTML = String(html`
+    <h2 class="h2">🎖️ Вызовы генерала</h2>
+    ${list.length ? html`<ul class="ch-admin-list">${list.map((c) => html`<li>
+      <span>${c.kind === 'gift' ? `🎁 ${c.icon} ${c.task}` : `⚔️ ${exName(c.exercise_id)}: ты ${c.general}`}</span>
+      <span class="label">${dayTitle(c.date)}${c.kind === 'gift' ? ` с ${c.open_at}` : ''} · ${CH_STATE[c.state]}${c.reps != null ? ` · друг ${c.reps}` : ''}</span>
+      ${c.answer ? '' : html`<button type="button" class="ghost ghost-bad" data-ch-del="${c.id}" data-kind="${c.kind}" data-date="${c.date}">Убрать</button>`}
+    </li>`)}</ul>` : ''}
+    <div class="seg" role="group" aria-label="Что поставить">${tab('gift', '🎁 Подарок')}${tab('duel', '⚔️ Дуэль')}</div>
+    ${kind === 'gift' ? html`
+      <p class="label">У друга на «Сегодня» в нужное время появится подарок, бот напишет в группу. Внутри — секретный приказ:
+        задание видно, только когда друг примет вызов. Видео с подписью «Приказ» — приз сразу. Принял и не сделал до конца дня — штраф.
+        Отказался — ничего.</p>
+      <div class="ch-form">
+        <label class="label">День<input class="input" type="date" id="g-date" value="${addDays(clock.today, 1)}" min="${clock.today}"></label>
+        <label class="label">Появится в<input class="input" type="time" id="g-time" value="18:00"></label>
+        <label class="label">Значок<input class="input" id="g-icon" value="🍲" maxlength="4"></label>
+        <label class="label ch-wide">Название приказа<input class="input" id="g-task" value="Кастрюля-присед" maxlength="40"></label>
+        <label class="label ch-wide">Задание (друг увидит после «Принять»)<textarea class="input" id="g-text" rows="3">15 приседаний с кастрюлей на голове. На каждом — отдай честь генералу.</textarea></label>
+        <label class="label">Приз, очков<input class="input" type="number" id="g-prize" value="3000" min="0" step="100"></label>
+        <label class="label">Штраф, очков<input class="input" type="number" id="g-fine" value="500" min="0" step="100"></label>
+      </div>
+      <button type="button" class="btn ch-go" id="ch-save">Поставить подарок</button>`
+    : html`
+      <p class="label">Ты делаешь подход заранее и вписываешь свой результат. Друг видит вызов на весь день и может отказаться.
+        Принял — шлёт видео с подписью «Дуэль 35». Больше тебя — приз сразу, меньше — на следующую тренировку штрафное
+        (без очков, но обязательно), поровну — ничья.</p>
+      <div class="ch-form">
+        <label class="label">День<input class="input" type="date" id="d-date" value="${addDays(clock.today, 2)}" min="${clock.today}"></label>
+        <label class="label ch-wide">Упражнение (один подход, сколько сможешь)<select class="input" id="d-ex">${opts(catalog.find((e) => e.name === 'Приседания')?.id)}</select></label>
+        <label class="label">Мой результат<input class="input" type="number" id="d-general" value="" min="1" placeholder="раз или сек"></label>
+        <label class="label">Приз, очков<input class="input" type="number" id="d-prize" value="4000" min="0" step="100"></label>
+        <label class="row switch-row ch-wide"><span>Держать мой результат в секрете, пока друг не пришлёт свой</span>
+          <input type="checkbox" class="switch" id="d-secret" checked></label>
+        <label class="label ch-wide">Штрафное, если проиграл<select class="input" id="d-punish">${opts(burpee)}</select></label>
+        <label class="label">Сколько<input class="input" type="number" id="d-punish-reps" value="30" min="1"></label>
+      </div>
+      <button type="button" class="btn ch-duel-go" id="ch-save">Бросить вызов</button>`}
+    <p class="error" id="ch-error" role="alert"></p>`);
+
+  const err = el.querySelector('#ch-error');
+  const again = (k = kind) => renderChallengeAdmin(el, ctx, catalog, alive, k);
+  const run = async (fn, ok) => {
+    err.textContent = '';
+    try { await fn(); if (ok) ctx.toast(ok); again(); } catch (e) { err.textContent = e.message; }
+  };
+  const v = (id) => el.querySelector(id).value;
+  const num = (id) => Number(v(id)) || 0;
+  el.querySelectorAll('[data-ch-kind]').forEach((b) => b.addEventListener('click', () => again(b.dataset.chKind)));
+  el.querySelectorAll('[data-ch-del]').forEach((b) => b.addEventListener('click', () => run(
+    () => api.saveChallenge(ctx.athleteId, { kind: b.dataset.kind, date: b.dataset.date, remove: true }), 'Вызов убран')));
+  el.querySelector('#ch-save').addEventListener('click', () => run(() => (kind === 'gift'
+    ? api.saveChallenge(ctx.athleteId, { kind, date: v('#g-date'), open_at: v('#g-time') || '00:00', icon: v('#g-icon').trim() || '🎖',
+      task: v('#g-task').trim(), text: v('#g-text').trim(), prize: num('#g-prize'), fine: num('#g-fine') })
+    : (() => {
+      if (!(num('#d-general') > 0)) throw new Error('Впиши свой результат');
+      return api.saveChallenge(ctx.athleteId, { kind, date: v('#d-date'), open_at: '00:00', exercise_id: num('#d-ex'), general: num('#d-general'),
+        secret: el.querySelector('#d-secret').checked, prize: num('#d-prize'), fine: 0, punish_id: num('#d-punish'), punish_reps: num('#d-punish-reps') });
+    })()), kind === 'gift' ? 'Подарок поставлен 🎁' : 'Вызов брошен ⚔️'));
 }

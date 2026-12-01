@@ -8,6 +8,7 @@ import { openGuide } from './guide.js';
 import { guideFor } from '../guide-data.js';
 import { poseSVG, svg, fitBox, underlay } from '../figure.js';
 import { rouletteCard, rouletteChip, rouletteLocked, wireRoulette } from './roulette.js';
+import { challengeCards, wireChallenges } from './challenge.js';
 
 const BANNER_KEY = 'video-banner-1'; // «Понятно» на плашке про видео — помним в браузере
 const PARI_NEWS_KEY = 'pari-news-2'; // новость «Спор с генералом — приз сразу» на весь экран — показываем один раз
@@ -28,7 +29,7 @@ export async function render(el, ctx, args, alive) {
     return;
   }
 
-  const [day, logs, mornings, sick, wallet, catalog, allin, weighed, swaps, video, waiting, event, pari, roulette, pariBefore] = await Promise.all([
+  const [day, logs, mornings, sick, wallet, catalog, allin, weighed, swaps, video, waiting, event, pari, roulette, pariBefore, challenges] = await Promise.all([
     api.openDay(date, isAdmin ? athleteId : undefined),
     api.logs(athleteId, date, date),
     api.mornings(athleteId, date, date),
@@ -45,6 +46,7 @@ export async function render(el, ctx, args, alive) {
     api.rouletteDay ? api.rouletteDay(date, isAdmin ? athleteId : undefined) : null,
     // Пари двух прошлых дней без видео: видео на них ещё можно прислать.
     api.pariDay && date === clock.today ? Promise.all([1, 2].map((k) => api.pariDay(addDays(date, -k), isAdmin ? athleteId : undefined))) : [],
+    api.challenges ? api.challenges(date, isAdmin ? athleteId : undefined) : [],
   ]);
   const pariLate = pariBefore.filter((p) => p && p.state === 'lost' && !p.review);
   if (!alive()) return;
@@ -87,6 +89,8 @@ export async function render(el, ctx, args, alive) {
       </div>
     </header>
 
+    ${challengeCards(challenges, { isAdmin })}
+
     ${status === 'training' && !beforeStart ? rouletteCard(roulette, settings, { isToday, isAdmin }) : ''}
 
     ${isToday ? guideButton() : ''}
@@ -126,6 +130,7 @@ export async function render(el, ctx, args, alive) {
   `);
 
   wireRoulette(el, ctx, roulette);
+  wireChallenges(el, ctx, challenges);
 
   const swapEl = el.querySelector('#swap');
   if (swapEl) renderSwap(swapEl, ctx, state, day.plan, logs, catalog, !isAdmin && mode === 'open');
@@ -373,10 +378,11 @@ function exerciseCard(ex, date, state, editable, mode, catalog, allin, head = ''
   const u = unitText(unit);
   const sets = Array.from({ length: ex.sets }, (_, i) => i + 1);
   const bet = allin?.items.find((i) => i.id === ex.id);
-  return html`<section class="card ${bet ? 'allin-ex' : ''} ${ex.from ? 'swap-ex' : ''} ${ex.pick ? 'pick-card' : ''}">
+  return html`<section class="card ${bet ? 'allin-ex' : ''} ${ex.from ? 'swap-ex' : ''} ${ex.pick ? 'pick-card' : ''} ${ex.duel ? 'ch-fine-card' : ''}">
     ${head}
     <div class="stack-4">
       ${ex.from ? html`<p class="swap-from">🔁 Замена · вместо «${ex.from.name}»</p>` : ''}
+      ${ex.duel ? html`<p class="swap-from ch-fine">⚔️ Штрафное за дуэль · без очков, но обязательно</p>` : ''}
       <div class="row"><h2 class="h2">${ex.name}</h2><span class="row-gap">${bet ? html`<span class="chip allin-bet">${ALLIN_STATE[bet.state].icon} ${
         bet.state === 'done' ? `+${allin.up}` : bet.state === 'miss' ? `−${allin.down}` : `+${allin.up} / −${allin.down}`}</span>` : ''}
         <button type="button" class="gd-q" data-guide-ex="${ex.id}" aria-label="Как делать: ${ex.name}">?</button></span></div>

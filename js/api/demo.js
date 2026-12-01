@@ -54,6 +54,7 @@ const db = {
     ex(27, 'Прыжки из приседа', 2, 12),
     ex(28, 'Подъём ног в висе на турнике', 2, 10),
     ex(29, 'Удержание рюкзака в руках', 2, 60, null, null, 'sec'),
+    ex(30, 'Бёрпи', 1, 30),
   ],
   // Комплексы по кругу: items — [{id, sets, target_reps, alt}], alt — второй вариант {id, target_reps} для «Выбора».
   complexes: [{ id: 1, position: 0, items: [{ id: 1, sets: 3, target_reps: null }, { id: 2, sets: 3, target_reps: null }] }],
@@ -70,6 +71,8 @@ const db = {
   // «За гранью предела»: {id, athlete_id, start, price, status, bets: [{n, exercise_id, name, unit, reps, base, pct, prize,
   //   video_url, video_at, review: null | 'pending' | 'accepted' | 'rejected', reviewed_at}]}
   pari: [],
+  // «Вызовы генерала»: подарок с секретным приказом (gift) и дуэль (duel), см. challengeState.
+  challenges: [],
   events: [], // события дня: {athlete_id, date, title, game, score} — score null, пока не сыграл
   videos: [], // видео из Telegram, к которым ещё нет повторов: {athlete_id, date, no, url}
   spins: [], // «Русская рулетка»: {athlete_id, date, chain, key, add, gun, spun_at, decided_at}
@@ -179,7 +182,17 @@ function ensureDay(a, date) {
     db.days.push(d);
   }
   if (d.status === 'training' && !d.plan && date <= today()) d.plan = currentPlan(a, date);
+  if (d.plan) duelFines(a, date).forEach((c) => addPunish(d, c));
   return d;
+}
+
+// Проиграл дуэль — на следующую тренировку добавляется штрафное упражнение генерала (без очков, но обязательное).
+const duelFines = (a, date) => db.challenges.filter((c) => c.athlete_id === a && c.kind === 'duel' && c.punish_id
+  && c.date < date && c.date >= addDays(date, -14) && nextTraining(a, c.date) === date && challengeState(c, true).state === 'lost');
+function addPunish(d, c) {
+  if (d.plan.some((x) => x.duel === c.id)) return;
+  const e = exInfo(c.punish_id);
+  if (e) d.plan.push({ ...e, sets: 1, target_reps: c.punish_reps, duel: c.id });
 }
 
 function dayStatusOf(a, date) {
@@ -423,6 +436,8 @@ function settle(a) {
   [...new Set([...db.pari.filter((p) => p.athlete_id === a && p.start <= t && p.start >= addDays(t, -60)).flatMap((p) => pariDays(a, p.start)),
     ...db.ledger.filter((x) => x.athlete_id === a && x.kind === 'pari' && x.date >= addDays(t, -60)).map((x) => x.date)])]
     .filter((d) => d <= t).forEach((d) => pariApply(a, d));
+
+  db.challenges.filter((c) => c.athlete_id === a && c.date < t && c.date >= addDays(t, -60)).forEach(challengeApply);
 
   const price = rulesFor(t)?.phone_price;
   if (price > 0) {
@@ -822,6 +837,72 @@ function setStatus(a, date, status) {
   settle(a);
 }());
 
+// ── «Вызовы генерала»: подарок с секретным приказом и дуэль — как challenge_state в базе ──
+// Строка: {id, athlete_id, date, kind: 'gift' | 'duel', open_at: 'ЧЧ:ММ', prize, fine,
+//   gift: icon, task, text — секрет, пока друг не принял;
+//   duel: exercise_id, general — результат генерала, secret — прятать его до результата друга, punish_id, punish_reps;
+//   answer: null | 'yes' | 'no', reps — результат друга (дуэль), video_url, video_at, review: null | 'pending' | 'accepted' | 'rejected'}
+// Итог: offer — ждёт ответа, declined — отказался, wait — принял, ждём видео, check — видео пришло, приз уже начислен,
+// won — генерал принял, draw — дуэль вничью, lost — не сделал / проиграл / генерал оспорил.
+const exInfo = (id) => { const e = db.exercises.find((x) => x.id === id); return e ? { id: e.id, name: e.name, unit: e.unit } : null; };
+function nextTraining(a, date) {
+  for (let d = addDays(date, 1), k = 0; k < 14; d = addDays(d, 1), k += 1) if (dayStatusOf(a, d) === 'training') return d;
+  return null;
+}
+function challengeState(c, asAdmin) {
+  const t = today();
+  const opened = c.date < t || (c.date === t && clock().time >= (c.open_at ?? '00:00'));
+  const over = c.date < t;
+  let state = 'offer';
+  if (c.answer === 'no') state = 'declined';
+  else if (c.answer === 'yes') {
+    const beat = c.kind === 'duel' && c.reps != null ? Math.sign(c.reps - c.general) : null;
+    if (c.review === 'rejected') state = 'lost';
+    else if (c.kind === 'duel' && beat !== null) state = beat > 0 ? (c.review === 'accepted' ? 'won' : 'check') : beat === 0 ? 'draw' : 'lost';
+    else if (c.kind === 'gift' && c.review === 'accepted') state = 'won';
+    else if (c.kind === 'gift' && c.review === 'pending') state = 'check';
+    else state = over ? 'lost' : 'wait';
+  } else if (over) state = 'missed';
+  const out = { ...c, opened, state, test: isTestDay(c.date) };
+  if (c.kind === 'duel') {
+    Object.assign(out, { exercise: exInfo(c.exercise_id), punish: c.punish_id ? { ...exInfo(c.punish_id), reps: c.punish_reps } : null,
+      punish_date: nextTraining(c.athlete_id, c.date) });
+    // Секрет: друг не видит результат генерала, пока не прислал свой.
+    if (!asAdmin && c.secret && c.reps == null) out.general = null;
+  }
+  if (!asAdmin && c.kind === 'gift' && c.answer !== 'yes') Object.assign(out, { icon: null, task: null, text: null });
+  return out;
+}
+// Очки: подарок — приз, пока видео не оспорено, штраф, если принял и не сделал; дуэль — приз за победу.
+function challengeApply(c) {
+  if (isTestDay(c.date)) return;
+  const s = challengeState(c, true);
+  const want = s.state === 'won' || s.state === 'check' ? c.prize : c.kind === 'gift' && s.state === 'lost' ? -c.fine : 0;
+  const key = `challenge:${c.id}`;
+  const have = db.ledger.filter((x) => x.athlete_id === c.athlete_id && x.key === key).reduce((n, x) => n + x.rating, 0);
+  const delta = want - have;
+  if (!delta) return;
+  const what = c.kind === 'gift' ? `Секретный приказ: ${c.task}` : `Дуэль с генералом: ${exInfo(c.exercise_id)?.name}, ${c.reps} против ${c.general}`;
+  addLedger({ athlete_id: c.athlete_id, date: c.date, kind: 'challenge', amount: Math.max(delta, -balance(c.athlete_id)), rating: delta, key,
+    note: want > 0 ? `${have ? 'Пересмотр: ' : ''}${what}` : want < 0 ? `${what} — не выполнен` : `${what} — приз снят` });
+}
+// Видео от бота: «Приказ» — подарок этого дня или вчера, «Дуэль 35» — дуэль с числом в подписи.
+function challengeVideo(a, date, url, caption = '') {
+  const cap = caption.toLowerCase();
+  const kind = /дуэл/.test(cap) ? 'duel' : /приказ/.test(cap) ? 'gift' : null;
+  const c = kind && [0, 1].map((k) => db.challenges.find((x) => x.athlete_id === a && x.kind === kind && x.date === addDays(date, -k)
+    && x.answer === 'yes' && x.review !== 'accepted')).find(Boolean);
+  if (!c) return { ok: false, reply: kind === 'duel' ? 'Сейчас у тебя нет дуэли с генералом.' : 'Сейчас у тебя нет приказа генерала.' };
+  if (kind === 'duel') {
+    const n = Number(cap.match(/\d+/)?.[0]);
+    if (!n) return { ok: false, reply: 'Напиши в подписи, сколько сделал. Например: Дуэль 35' };
+    c.reps = n;
+  }
+  Object.assign(c, { video_url: url, video_at: stamp(), review: 'pending' });
+  challengeApply(c);
+  return { ok: true };
+}
+
 const inRange = (rows, a, from, to) =>
   clone(rows.filter((r) => r.athlete_id === a && r.date >= from && r.date <= to));
 
@@ -841,6 +922,22 @@ export const demoTools = {
     db.pari.push({ id: seq++, athlete_id: ATHLETE.id, start, price: r?.pari_price ?? 5000, status: 'active', bets: rows, created_at: stamp() });
   },
   video(date, caption) { return pariVideo(ATHLETE.id, date, 'https://t.me/c/0/1', caption); },
+  // Вызовы генерала для скринов: подарок / дуэль на дату, видео от «бота».
+  gift(date, p = {}) {
+    const c = { id: seq++, athlete_id: ATHLETE.id, date, kind: 'gift', open_at: '18:00', prize: 3000, fine: 500,
+      icon: '🍲', task: 'Кастрюля-присед', text: '15 приседаний с кастрюлей на голове. На каждом — отдай честь генералу.',
+      answer: null, reps: null, video_url: null, review: null, ...p };
+    db.challenges.push(c);
+    return c;
+  },
+  duel(date, p = {}) {
+    const c = { id: seq++, athlete_id: ATHLETE.id, date, kind: 'duel', open_at: '00:00', prize: 4000, fine: 0,
+      exercise_id: 6, general: 42, secret: true, punish_id: 30, punish_reps: 30, answer: null, reps: null, video_url: null, review: null, ...p };
+    db.challenges.push(c);
+    return c;
+  },
+  challengeVideo(date, caption) { return challengeVideo(ATHLETE.id, date, 'https://t.me/c/0/2', caption); },
+  settle() { settle(ATHLETE.id); },
 };
 
 export const api = {
@@ -1191,6 +1288,51 @@ export const api = {
     e.score = Math.max(e.score ?? 0, Math.min(5, Math.round(score ?? 0)));
     e.done = Boolean(done);
     return this.eventDay(date);
+  },
+
+  // ── Вызовы генерала ──
+  async challenges(date, athleteId) {
+    const a = athleteId ?? current.id;
+    if (a !== current.id) needAdmin();
+    settle(a);
+    return clone(db.challenges.filter((c) => c.athlete_id === a && c.date === date).map((c) => challengeState(c, current.role === 'admin'))
+      .filter((c) => current.role === 'admin' || c.opened));
+  },
+  async answerChallenge(id, yes) {
+    needAthlete();
+    const c = db.challenges.find((x) => x.id === id && x.athlete_id === current.id);
+    const s = c && challengeState(c, false);
+    if (!s?.opened || c.date !== today()) fail('Этот вызов уже недоступен');
+    if (c.answer) fail('Ответ уже дан');
+    Object.assign(c, { answer: yes ? 'yes' : 'no', answered_at: stamp() });
+    return clone(challengeState(c, false));
+  },
+  async challengePending() {
+    needAdmin();
+    return clone(db.challenges.filter((c) => c.review === 'pending').map((c) => challengeState(c, true)));
+  },
+  async challengeReview(id, ok) {
+    needAdmin();
+    const c = db.challenges.find((x) => x.id === id);
+    if (!c?.video_url) fail('Видео нет');
+    c.review = ok ? 'accepted' : 'rejected';
+    challengeApply(c);
+    return clone(challengeState(c, true));
+  },
+  async challengeList(a, from) {
+    needAdmin();
+    return clone(db.challenges.filter((c) => c.athlete_id === a && c.date >= from).map((c) => challengeState(c, true)));
+  },
+  async saveChallenge(a, p) {
+    needAdmin();
+    if (p.date < today()) fail('Вызов можно поставить только на сегодня или позже');
+    const old = db.challenges.find((c) => c.athlete_id === a && c.kind === p.kind && c.date === p.date);
+    if (old?.answer) fail('Друг уже ответил — вызов не поменять');
+    db.challenges = db.challenges.filter((c) => c !== old);
+    if (p.remove) return null;
+    const c = { id: seq++, athlete_id: a, answer: null, reps: null, video_url: null, review: null, ...p };
+    db.challenges.push(c);
+    return clone(challengeState(c, true));
   },
 
   // ── «Русская рулетка» ──

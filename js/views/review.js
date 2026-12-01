@@ -23,7 +23,7 @@ function pointsTail(l) {
 
 export async function render(el, ctx, args, alive) {
   const { api, clock } = ctx;
-  const [pending, exercises, mornings, sick, ideas, swaps, byVideo, pariVideos] = await Promise.all([
+  const [pending, exercises, mornings, sick, ideas, swaps, byVideo, pariVideos, chVideos] = await Promise.all([
     api.pendingLogs(),
     api.exercises(),
     ctx.athleteId ? api.mornings(ctx.athleteId, clock.today, clock.today) : [],
@@ -32,6 +32,7 @@ export async function render(el, ctx, args, alive) {
     api.pendingSwaps(),
     api.videoConfirmed ? api.videoConfirmed() : [],
     api.pariPending ? api.pariPending() : [],
+    api.challengePending ? api.challengePending() : [],
   ]);
   if (!alive()) return;
   // Номер подхода за день (#1…) — по плану дня, как его видел друг.
@@ -93,6 +94,19 @@ export async function render(el, ctx, args, alive) {
         <button type="button" class="pill pill-bad" data-pari-ok="0">⚔️ Оспорить −${v.prize}</button>
       </div>
     </section>`)}
+    ${chVideos.map((c) => html`<section class="card ch-card ${c.kind === 'duel' ? 'ch-duel' : ''} ch-video" data-ch="${c.id}">
+      <div class="row"><span class="chip ${c.kind === 'duel' ? 'chip-duel' : ''}">${c.kind === 'gift' ? '📜 Секретный приказ' : '⚔️ Дуэль'}</span>
+        <span class="label">${dayTitle(c.date)}${many ? ` · ${athleteName(c.athlete_id)}` : ''}</span></div>
+      <h2 class="h2">${c.kind === 'gift' ? `${c.icon} ${c.task}: видео пришло` : `Дуэль: ${c.reps} против твоих ${c.general}`}</h2>
+      <p>${c.kind === 'gift' ? c.text : html`<b>${c.exercise?.name}</b> — друг пишет, что сделал ${pariTimes(c.reps, c.exercise?.unit)}.`}</p>
+      ${c.video_url ? html`<a class="ghost link vid-link" href="${c.video_url}" target="_blank" rel="noopener">▶ Смотреть видео</a>` : ''}
+      <p class="ok strong">Другу уже начислено <b>+${c.prize}</b>.</p>
+      <p class="label">Всё честно — «Принять». Не сделал — «Оспорить»: приз снимется${c.kind === 'gift' && c.fine ? ` и будет −${c.fine}` : ', на следующей тренировке будет штрафное'}.</p>
+      <div class="seg">
+        <button type="button" class="pill" data-ch-ok="1">✅ Принять</button>
+        <button type="button" class="pill pill-bad" data-ch-ok="0">⚔️ Оспорить</button>
+      </div>
+    </section>`)}
     ${sick.map((s) => html`<section class="card sick-card" data-sick="${s.id}">
       <div class="row"><span class="chip chip-bad">Больничный</span>${many ? html`<span class="label">${athleteName(s.athlete_id)}</span>` : ''}</div>
       <h2 class="h2">Просит больничный на ${dayTitle(s.date)}</h2>
@@ -152,6 +166,16 @@ export async function render(el, ctx, args, alive) {
       ${morning?.muscles === 'pain' ? html`<p class="label bad">Друг отметил «плохо». Если друг попросит больничный, запрос появится здесь.</p>` : ''}
     </section>
   `);
+
+  el.querySelectorAll('.ch-video').forEach((card) => {
+    card.querySelectorAll('[data-ch-ok]').forEach((b) => b.addEventListener('click', async () => {
+      try {
+        await api.challengeReview(Number(card.dataset.ch), b.dataset.chOk === '1');
+        ctx.toast(b.dataset.chOk === '1' ? 'Принято ✅' : 'Оспорено, приз снят');
+        ctx.refresh();
+      } catch (err) { ctx.toast(err.message); }
+    }));
+  });
 
   el.querySelectorAll('.pari-video').forEach((card) => {
     card.querySelectorAll('[data-pari-ok]').forEach((b) => b.addEventListener('click', async () => {
