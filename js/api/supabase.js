@@ -173,6 +173,29 @@ export const api = {
     return check(await sb.rpc('set_event', { p_athlete: athleteId, p_date: date, p_game: game, p_title: title ?? null }));
   },
 
+  // Вызовы генерала (0032): до миграции функций нет — тогда вызовов просто нет.
+  async challenges(date, athleteId) {
+    const { data, error } = await sb.rpc('challenges_day', { p_date: date, p_athlete: athleteId ?? null });
+    return error ? [] : data ?? [];
+  },
+  async answerChallenge(id, yes) {
+    return check(await sb.rpc('answer_challenge', { p_id: id, p_yes: yes }));
+  },
+  async challengePending() {
+    const { data, error } = await sb.rpc('challenge_pending');
+    return error ? [] : data ?? [];
+  },
+  async challengeReview(id, ok) {
+    return check(await sb.rpc('challenge_review', { p_id: id, p_ok: ok }));
+  },
+  async challengeList(athleteId, from) {
+    const { data, error } = await sb.rpc('challenge_list', { p_athlete: athleteId, p_from: from });
+    return error ? [] : data ?? [];
+  },
+  async saveChallenge(athleteId, p) {
+    return check(await sb.rpc('save_challenge', { p_athlete: athleteId, p }));
+  },
+
   async videoSettings() { return check(await sb.rpc('video_settings')); },
   async setVideoAuto(on) { check(await sb.rpc('set_video_auto', { p_on: on })); },
   async waitingVideos(athleteId, date) {

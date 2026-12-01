@@ -1309,7 +1309,7 @@ export const api = {
   },
   async challengePending() {
     needAdmin();
-    return clone(db.challenges.filter((c) => c.review === 'pending').map((c) => challengeState(c, true)));
+    return clone(db.challenges.filter((c) => c.review === 'pending').map((c) => challengeState(c, true)).filter((c) => c.state === 'check'));
   },
   async challengeReview(id, ok) {
     needAdmin();
